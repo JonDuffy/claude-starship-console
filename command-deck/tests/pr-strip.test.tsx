@@ -121,7 +121,7 @@ test('a failed check names its job, step and first error line; Fix it fills the 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const drawn = await band($, surface)
 
-    expect(drawn.texts[0], surface).toBe('Caution: CI failing on PR #37: test-and-synth.')
+    expect(drawn.texts[0], surface).toBe('Alert: CI failing on PR #37: test-and-synth.')
     expect(drawn.texts).toContain('review required · checks 1/2 pass, 1 fail · failed: test-and-synth › Test')
     expect(drawn.texts).toContain("AssertionError: expected 'cart total: 15 items' to contain '14 items'")
     expect(drawn.buttons).toEqual(['Fix it'])
@@ -163,7 +163,7 @@ test('with no log to read, the band still names the failing check, and Fix it pr
   await w.clock.advance(JITTER)
   const drawn = await band($)
 
-  expect(drawn.texts).toEqual(['Caution: CI failing on PR #37: CodeRabbit.', 'review required · checks 0/1 pass, 1 fail'])
+  expect(drawn.texts).toEqual(['Alert: CI failing on PR #37: CodeRabbit.', 'review required · checks 0/1 pass, 1 fail'])
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
 
   await ui.press({ key: 'fix' })

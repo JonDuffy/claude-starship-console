@@ -112,6 +112,34 @@ export type DeckConsoleFeed = {
   sevenDayPercent: number | null
   /** A client-side estimate in US dollars, not a bill. */
   costUsd: number | null
+  /** Of the live sessions, those at work and those idle. */
+  workingSessions: number
+  idleSessions: number
+  /** How long the longest-waiting session has waited, in whole minutes; null when none waits. */
+  oldestWaitMinutes: number | null
+  /** Each check of this branch's pull request, in gh's order, skipped ones left out. */
+  checks: DeckCheckState[]
+  /** When the 5-hour limit resets, and when it runs out at the pace so far, in epoch milliseconds. */
+  fiveHourResetsAt: number | null
+  fiveHourRunsOutAt: number | null
+  /** The same two as the Mac's local clock reads them, HH:MM (with a weekday when not today). */
+  fiveHourResetsClock: string | null
+  fiveHourRunsOutClock: string | null
+  /** Free disk, its loss per day over the last day or so, and the days until full; null where not known. */
+  diskFreeGb: number | null
+  diskPerDayGb: number | null
+  diskDaysToFull: number | null
+  /** The size and number of Claude worktrees under the repositories the sessions work in. */
+  worktreeGb: number | null
+  worktreeCount: number | null
+  /** What wants a look, worst first: the same order as the condition's reason. */
+  flagged: DeckFlag[]
+}
+
+/** One readout of the console that wants a look. */
+export type DeckFlag = {
+  key: 'sessions' | 'checks' | 'disk' | 'limits' | 'memory' | 'context'
+  level: 'caution' | 'alert'
 }
 
 export type DeckRateLimit = { kind: string; percentUsed: number; resetsAt: string | null }

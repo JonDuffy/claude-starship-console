@@ -149,6 +149,17 @@ export async function writeFreeGb($: EngineInterface, gigabytes: number | null):
 }
 
 /**
+ * macOS memory pressure as terminal-looks last read it: `normal`, `warn` or
+ * `critical`, or null when that mod is not loaded or has not read it. Read
+ * without its contract, like the look below.
+ */
+export async function readMemoryPressure($: EngineInterface): Promise<'normal' | 'warn' | 'critical' | null> {
+  const held: { value?: unknown } = await $.state.get({ plugin: 'terminal-looks', key: 'memoryPressure' } as never)
+
+  return held.value === 'normal' || held.value === 'warn' || held.value === 'critical' ? held.value : null
+}
+
+/**
  * The look terminal-looks has on, read from that mod's own value: `starship`,
  * `catppuccin`, `off`, or null when that mod is not loaded. Read without its
  * contract, so this mod loads whether or not that one does.

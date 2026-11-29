@@ -22,7 +22,7 @@ test('the usage gauge follows what the engine measures, and labels cost an estim
   w.agents = [agent({ id: 'a1', description: 'Explore routes', cost: { usd: 0.31 } }), agent({ id: 'a2', description: 'Cheap one', cost: { usd: 0.02 } })]
   await $.turn.start({ text: 'look', turnId: 't2', agentId: 'a1' })
   await $.session.measure({
-    context: { window: 200_000, tokens: 172_000, percent: 86 },
+    context: { window: 200_000, tokens: 120_000, percent: 60 },
     rateLimits: [
       { kind: 'five_hour', percentUsed: 41.5, resetsAt: '2027-01-15T10:30:00Z' },
       { kind: 'seven_day', percentUsed: 12, resetsAt: '2027-01-20T08:00:00Z' },
@@ -35,7 +35,7 @@ test('the usage gauge follows what the engine measures, and labels cost an estim
     const row = await ui.find({ type: 'Text', text: /context/ })
 
     expect(row?.text).toBe(
-      'context 86% · 5h 42%, resets 11:30 · 7d 12%, resets Wed 09:00 · cost est. $3.46 · top subagent est. $0.31 (Explore routes)',
+      'context 60% · 5h 42%, resets 11:30 · 7d 12%, resets Wed 09:00 · cost est. $3.46 · top subagent est. $0.31 (Explore routes)',
     )
     // Nothing is wrong, so the line is dim: colour is kept for a condition.
     expect(row?.props.dimColor).toBe(true)

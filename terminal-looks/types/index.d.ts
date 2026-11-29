@@ -14,14 +14,27 @@ export type ConsoleReadouts = {
   cpuCores: number | null
   /** Processes on this Mac named exactly `claude`. */
   claudeProcesses: number | null
+  /** Resident memory of those `claude` processes together, in decimal gigabytes. */
+  claudeMemoryGb: number | null
+  /** The Mac's installed memory, in decimal gigabytes. */
+  memoryTotalGb: number | null
+  /** macOS memory pressure, from `kern.memorystatus_vm_pressure_level`. */
+  memoryPressure: 'normal' | 'warn' | 'critical' | null
   /** Open pull requests that ask for the person's review. */
   reviewRequests: number | null
+  /** When the oldest of those review requests was made, in epoch milliseconds. */
+  oldestReviewRequestAt: number | null
   /** Open pull requests the person wrote. */
   openPullRequests: number | null
+  /** Of the person's open pull requests, those approved, and those with changes asked. */
+  approvedPullRequests: number | null
+  changesRequestedPullRequests: number | null
   /** The Mac's local time at the last scan, as HH:MM. */
   scannedAt: string | null
   /** The Mac's local time when GitHub last answered, as HH:MM. GitHub is read on its own timer. */
   githubCheckedAt: string | null
+  /** When GitHub last answered, in epoch milliseconds, so the console can say its data is old. */
+  githubCheckedAtMs: number | null
 }
 
 declare module 'claude-code' {
@@ -40,6 +53,8 @@ declare module 'claude-code' {
        * panes to match.
        */
       look: string | null
+      /** macOS memory pressure at the last scan; command-deck reads it for the condition. */
+      memoryPressure: 'normal' | 'warn' | 'critical' | null
     }
   }
 }

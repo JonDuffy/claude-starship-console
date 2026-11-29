@@ -9,7 +9,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import { shortReason } from './lib/format'
 import { currentPlace, homeFolder, quietly, readFreeGb, readUtcOffset } from './lib/host'
-import { mergeToolBadge, readAgents, readToolBadge, writeFreeGb, writeStatus, writeUtcOffsetMinutes } from './state'
+import { mergeToolBadge, readAgents, readFleetBoard, readToolBadge, writeFreeGb, writeStatus, writeUtcOffsetMinutes } from './state'
 import { awsTargets, judgeAws } from './features/aws-guard'
 import { endWord, refreshAgents } from './features/agents'
 import { drawBand } from './features/band'
@@ -24,6 +24,8 @@ import {
 } from './features/call-lights'
 import { syncCondition } from './features/condition'
 import { runDeck } from './features/deck-command'
+import { recordDiskSample } from './features/disk-trend'
+import { measureWorktrees } from './features/worktrees'
 import { heavyStep, judgeDisk } from './features/disk-guard'
 import type { GuardVerdict } from './features/disk-guard'
 import {
@@ -66,12 +68,19 @@ async function tickAgents($: EngineInterface): Promise<void> {
 }
 
 // The minute's tick: this session's heartbeat, every session's, the free
-// space on the disk, and the condition those add up to.
+// space on the disk and its trend, the worktrees' size once an hour, and the
+// condition those add up to.
 async function tickMinute($: EngineInterface): Promise<void> {
   await writeHeartbeat($)
   await readFleet($)
-  await writeFreeGb($, await readFreeGb($, (await homeFolder($)) ?? (await $.session.cwd())))
+  const freeGb = await readFreeGb($, (await homeFolder($)) ?? (await $.session.cwd()))
+  const now = await $.clock.now()
+
+  await writeFreeGb($, freeGb)
+  await quietly($, 'the disk trend', () => recordDiskSample($, now, freeGb))
   await syncCondition($)
+  // Slow, so it runs last and on its own, and the condition picks it up next minute.
+  void quietly($, 'the worktree size', async () => measureWorktrees($, now, (await readFleetBoard($)).entries))
 }
 
 // What gh is asked on one timer: this branch's pull request.

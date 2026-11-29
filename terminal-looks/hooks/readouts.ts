@@ -4,8 +4,6 @@
 
 import type { AgentInfo, EngineInterface } from 'claude-code'
 
-import { PULL_REQUEST_LIMIT } from './starship-scene'
-
 import type { ConsoleReadouts } from '../types'
 
 export const NO_READOUTS: ConsoleReadouts = {
@@ -15,10 +13,17 @@ export const NO_READOUTS: ConsoleReadouts = {
   cpuTrace: [],
   cpuCores: null,
   claudeProcesses: null,
+  claudeMemoryGb: null,
+  memoryTotalGb: null,
+  memoryPressure: null,
   reviewRequests: null,
+  oldestReviewRequestAt: null,
   openPullRequests: null,
+  approvedPullRequests: null,
+  changesRequestedPullRequests: null,
   scannedAt: null,
   githubCheckedAt: null,
+  githubCheckedAtMs: null,
 }
 
 // Read from df's POSIX table: the second column is the size and the fourth
@@ -48,19 +53,30 @@ export function parseCpuPercent(psOutput: string, cores: number): number | null 
   return Math.min(100, Math.max(0, total / cores))
 }
 
-export function countLines(text: string): number {
-  return text.split('\n').filter(line => line.trim() !== '').length
-}
-
-// gh answers a JSON list with one entry per pull request.
-export function parsePullRequestCount(json: string): number | null {
-  try {
-    const list: unknown = JSON.parse(json)
-
-    return Array.isArray(list) ? list.length : null
-  } catch {
+// ps prints each process's resident size in kibibytes, then its command.
+// The ones named exactly `claude` are summed, in decimal gigabytes.
+export function parseClaudeMemoryGb(psOutput: string): number | null {
+  if (psOutput.trim() === '') {
     return null
   }
+  const kibibytes = psOutput
+    .split('\n')
+    .map(line => line.trim().match(/^(\d+)\s+(.+)$/))
+    .filter(match => match !== null && match[2]?.split('/').at(-1) === 'claude')
+    .reduce((sum, match) => sum + Number(match?.[1] ?? 0), 0)
+
+  return (kibibytes * 1024) / 1e9
+}
+
+// kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical.
+export function parseMemoryPressure(level: string): ConsoleReadouts['memoryPressure'] {
+  const pressures: Record<string, ConsoleReadouts['memoryPressure']> = { '1': 'normal', '2': 'warn', '4': 'critical' }
+
+  return pressures[level.trim()] ?? null
+}
+
+export function countLines(text: string): number {
+  return text.split('\n').filter(line => line.trim() !== '').length
 }
 
 // A host command's output, or null when it could not start, failed or ran
@@ -87,6 +103,7 @@ async function countClaudeProcesses($: EngineInterface): Promise<number | null> 
 }
 
 let cores: number | null = null
+let memoryTotalGb: number | null = null
 
 async function readCpuCores($: EngineInterface): Promise<number | null> {
   if (cores === null) {
@@ -97,18 +114,38 @@ async function readCpuCores($: EngineInterface): Promise<number | null> {
   return cores
 }
 
+async function readMemoryTotalGb($: EngineInterface): Promise<number | null> {
+  if (memoryTotalGb === null) {
+    const bytes = Number(await output($, ['/usr/sbin/sysctl', '-n', 'hw.memsize']))
+    memoryTotalGb = bytes > 0 ? bytes / 1e9 : null
+  }
+
+  return memoryTotalGb
+}
+
 export type MacScan = Pick<
   ConsoleReadouts,
-  'diskFreeGb' | 'diskTotalGb' | 'cpuPercent' | 'cpuCores' | 'claudeProcesses' | 'scannedAt'
+  | 'diskFreeGb'
+  | 'diskTotalGb'
+  | 'cpuPercent'
+  | 'cpuCores'
+  | 'claudeProcesses'
+  | 'claudeMemoryGb'
+  | 'memoryTotalGb'
+  | 'memoryPressure'
+  | 'scannedAt'
 >
 
-// Disk, processor and processes: a few short commands, run together.
+// Disk, processor, memory and processes: a few short commands, run together.
 export async function scanMac($: EngineInterface): Promise<MacScan> {
-  const [df, ps, cpuCores, claudeProcesses, time] = await Promise.all([
+  const [df, ps, cpuCores, claudeProcesses, memory, totalGb, pressure, time] = await Promise.all([
     output($, ['/bin/df', '-kP', '/System/Volumes/Data']),
     output($, ['/bin/ps', '-A', '-o', '%cpu=']),
     readCpuCores($),
     countClaudeProcesses($),
+    output($, ['/bin/ps', '-A', '-o', 'rss=,comm=']),
+    readMemoryTotalGb($),
+    output($, ['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level']),
     output($, ['/bin/date', '+%H:%M']),
   ])
   const disk = df === null ? null : parseDisk(df)
@@ -119,6 +156,9 @@ export async function scanMac($: EngineInterface): Promise<MacScan> {
     cpuPercent: ps === null || cpuCores === null ? null : parseCpuPercent(ps, cpuCores),
     cpuCores,
     claudeProcesses,
+    claudeMemoryGb: memory === null ? null : parseClaudeMemoryGb(memory),
+    memoryTotalGb: totalGb,
+    memoryPressure: pressure === null ? null : parseMemoryPressure(pressure),
     scannedAt: time !== null && /^\d\d:\d\d$/.test(time.trim()) ? time.trim() : null,
   }
 }
@@ -137,37 +177,94 @@ async function findGh($: EngineInterface): Promise<string | null> {
   return null
 }
 
-async function countPullRequests($: EngineInterface, ghPath: string, whose: string): Promise<number | null> {
-  const found = await output(
-    $,
-    [ghPath, 'search', 'prs', whose, '--state=open', `--limit=${PULL_REQUEST_LIMIT}`, '--json', 'number'],
-    20000,
-  )
+// One read-only GraphQL query answers both lists: the person's own open pull
+// requests with their review decision, and those asking for their review
+// with when that request was made. Counts are GitHub's totals; the review
+// decisions and request times cover the first 100 of each.
+const GITHUB_QUERY = `{
+  mine: search(query: "is:pr is:open author:@me archived:false", type: ISSUE, first: 100) {
+    issueCount
+    nodes { ... on PullRequest { reviewDecision } }
+  }
+  review: search(query: "is:pr is:open review-requested:@me archived:false", type: ISSUE, first: 100) {
+    issueCount
+    nodes { ... on PullRequest { timelineItems(itemTypes: [REVIEW_REQUESTED_EVENT], last: 1) { nodes { ... on ReviewRequestedEvent { createdAt } } } } }
+  }
+}`
 
-  return found === null ? null : parsePullRequestCount(found)
+export type GithubScan = Pick<
+  ConsoleReadouts,
+  | 'reviewRequests'
+  | 'oldestReviewRequestAt'
+  | 'openPullRequests'
+  | 'approvedPullRequests'
+  | 'changesRequestedPullRequests'
+  | 'githubCheckedAt'
+  | 'githubCheckedAtMs'
+>
+
+type GithubCounts = Omit<GithubScan, 'githubCheckedAt' | 'githubCheckedAtMs'>
+
+const NO_GITHUB: GithubCounts = {
+  reviewRequests: null,
+  oldestReviewRequestAt: null,
+  openPullRequests: null,
+  approvedPullRequests: null,
+  changesRequestedPullRequests: null,
 }
 
-export type GithubScan = Pick<ConsoleReadouts, 'reviewRequests' | 'openPullRequests' | 'githubCheckedAt'>
+/** gh's answer to GITHUB_QUERY, read as data: anything missing or malformed is null. */
+export function parseGithubAnswer(json: string): GithubCounts {
+  try {
+    const { data } = JSON.parse(json) as { data?: Record<string, { issueCount?: unknown; nodes?: unknown }> }
+    const mine = data?.mine
+    const review = data?.review
+    const nodes = (list: { nodes?: unknown } | undefined) => (Array.isArray(list?.nodes) ? (list.nodes as Record<string, unknown>[]) : [])
+    const total = (list: { issueCount?: unknown } | undefined) =>
+      typeof list?.issueCount === 'number' && list.issueCount >= 0 ? list.issueCount : null
+    const decisions = nodes(mine).map(node => node?.reviewDecision)
+    const requestedAt = nodes(review)
+      .map(node => {
+        const events = (node?.timelineItems as { nodes?: { createdAt?: unknown }[] } | undefined)?.nodes ?? []
+        const at = typeof events.at(-1)?.createdAt === 'string' ? Date.parse(events.at(-1)?.createdAt as string) : Number.NaN
+
+        return at
+      })
+      .filter(at => Number.isFinite(at))
+    const openPullRequests = total(mine)
+
+    return {
+      reviewRequests: total(review),
+      oldestReviewRequestAt: requestedAt.length > 0 ? Math.min(...requestedAt) : null,
+      openPullRequests,
+      approvedPullRequests: openPullRequests === null ? null : decisions.filter(d => d === 'APPROVED').length,
+      changesRequestedPullRequests: openPullRequests === null ? null : decisions.filter(d => d === 'CHANGES_REQUESTED').length,
+    }
+  } catch {
+    return NO_GITHUB
+  }
+}
 
 // Pull requests waiting on the person, and the person's own that are open.
-// With no gh, no sign-in or no network, both are null.
+// With no gh, no sign-in or no network, all are null.
 export async function scanGithub($: EngineInterface): Promise<GithubScan> {
   gh ??= await findGh($)
 
   if (gh === null) {
-    return { reviewRequests: null, openPullRequests: null, githubCheckedAt: null }
+    return { ...NO_GITHUB, githubCheckedAt: null, githubCheckedAtMs: null }
   }
-  const [reviewRequests, openPullRequests, time] = await Promise.all([
-    countPullRequests($, gh, '--review-requested=@me'),
-    countPullRequests($, gh, '--author=@me'),
+  const [answer, time, now] = await Promise.all([
+    output($, [gh, 'api', 'graphql', '-f', `query=${GITHUB_QUERY}`], 20000),
     output($, ['/bin/date', '+%H:%M']),
+    $.clock.now(),
   ])
-  const isAnswered = reviewRequests !== null || openPullRequests !== null
+  const counts = answer === null ? NO_GITHUB : parseGithubAnswer(answer)
+  const isAnswered = counts.reviewRequests !== null || counts.openPullRequests !== null
 
   return {
-    reviewRequests,
-    openPullRequests,
+    ...counts,
     githubCheckedAt: isAnswered && time !== null && /^\d\d:\d\d$/.test(time.trim()) ? time.trim() : null,
+    githubCheckedAtMs: isAnswered ? now : null,
   }
 }
 

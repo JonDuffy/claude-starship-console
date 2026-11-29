@@ -356,7 +356,7 @@ const failing: DeckPrReadout = {
   pr: { number: 41, url: 'https://github.com/a/b/pull/41', state: 'OPEN', review: 'REVIEW_REQUIRED', checks: [{ name: 'lint', state: 'fail' }, { name: 'unit', state: 'pass' }] },
 }
 
-test('the condition is alert when something waits or the disk is nearly full, caution for checks, limits and low disk', () => {
+test('the condition ranks what wants a look: a session waiting, a failed check, then the disk', () => {
   expect(judgeCondition(calm)).toEqual({
     level: 'nominal',
     reason: 'Nothing waits on you, no pull request on this branch, 73 GB free.',
@@ -366,19 +366,22 @@ test('the condition is alert when something waits or the disk is nearly full, ca
   expect(judgeCondition({ ...calm, freeGb: null, pr: { ...NO_PR, reason: 'gh not found' } }).reason).toBe(
     'Nothing waits on you, pull request not read, disk not read.',
   )
-  expect(judgeCondition({ ...calm, pr: failing })).toEqual({ level: 'caution', reason: 'CI failing on PR #41: lint.', brief: 'CI FAILING PR 41' })
-  expect(judgeCondition({ ...calm, usage: { ...NO_USAGE, rateLimits: [{ kind: 'seven_day', percentUsed: 80, resetsAt: null }] } }).reason).toBe(
-    'The 7d limit is at 80%.',
-  )
-  expect(judgeCondition({ ...calm, usage: { ...NO_USAGE, rateLimits: [{ kind: 'seven_day', percentUsed: 79.9, resetsAt: null }] } }).level).toBe('nominal')
-  // A full context window is routine, not a condition.
-  expect(judgeCondition({ ...calm, usage: { ...NO_USAGE, contextPercent: 97 } }).level).toBe('nominal')
-  expect(judgeCondition({ ...calm, freeGb: 19.9 })).toEqual({ level: 'caution', reason: 'Disk 19.9 GB free, under 20 GB.', brief: 'DISK 19.9 GB FREE' })
-  expect(judgeCondition({ ...calm, freeGb: 9.9, pr: failing })).toEqual({ level: 'alert', reason: 'Disk 9.9 GB free, under 10 GB.', brief: 'DISK 9.9 GB FREE' })
+  expect(judgeCondition({ ...calm, pr: failing })).toEqual({ level: 'alert', reason: 'CI failing on PR #41: lint.', brief: 'CI FAILED ON PR 41' })
+  expect(judgeCondition({ ...calm, freeGb: 19.9 })).toEqual({ level: 'alert', reason: 'Disk 19.9 GB free, under 20 GB.', brief: 'DISK 19.9 GB FREE' })
+  // The failed check leads the disk; the disk follows.
+  expect(judgeCondition({ ...calm, freeGb: 9.9, pr: failing })).toEqual({
+    level: 'alert',
+    reason: 'CI failing on PR #41: lint. Also: disk 9.9 GB free, under 20 GB.',
+    brief: 'CI FAILED ON PR 41',
+  })
 
   const waiting = beat({ sessionId: 'other', repo: 'pomelo', state: 'needs-you', waitingOn: 'Claude asked: ship it?', updatedAt: calm.now - 1_000 })
 
-  expect(judgeCondition({ ...calm, fleet: [waiting] })).toEqual({ level: 'alert', reason: 'pomelo needs you: Claude asked: ship it?.', brief: '1 SESSION NEEDS YOU' })
+  expect(judgeCondition({ ...calm, fleet: [waiting], pr: failing })).toEqual({
+    level: 'alert',
+    reason: 'pomelo needs you: Claude asked: ship it?. Also: CI failing on PR #41: lint.',
+    brief: 'POMELO NEEDS YOU',
+  })
   // This session's own heartbeat is not a second session, and a stale one no longer counts.
   expect(judgeCondition({ ...calm, fleet: [{ ...waiting, sessionId: 'me' }] }).level).toBe('nominal')
   expect(judgeCondition({ ...calm, fleet: [{ ...waiting, updatedAt: calm.now - STALE_MS }] }).level).toBe('nominal')
@@ -390,6 +393,54 @@ test('the condition is alert when something waits or the disk is nearly full, ca
   expect(judgeCondition({ ...calm, status: { ...calm.status, waitingOn: 'A plan waits for your approval.' } }).reason).toBe(
     'This session needs you: A plan waits for your approval.',
   )
+})
+
+test('the disk is judged by days to full once there is a trend, with 20 GB as a floor', () => {
+  const trend = (perDayGb: number | null, daysToFull: number | null) => ({ perDayGb, daysToFull })
+
+  // No trend yet: under 50 GB is a caution.
+  expect(judgeCondition({ ...calm, freeGb: 38 }).brief).toBe('DISK 38 GB FREE')
+  expect(judgeCondition({ ...calm, freeGb: 38, diskTrend: trend(6, 6.3) })).toEqual({
+    level: 'caution',
+    reason: 'Disk full in ~6 days: 38 GB free, losing 6.0 GB a day.',
+    brief: 'DISK FULL IN ~6 DAYS',
+  })
+  expect(judgeCondition({ ...calm, freeGb: 140, diskTrend: trend(90, 1.6) }).level).toBe('alert')
+  // Plenty of room at a slow pace, or not filling at all: nothing to say, even under 50 GB.
+  expect(judgeCondition({ ...calm, freeGb: 182, diskTrend: trend(4, 45.5) }).level).toBe('nominal')
+  expect(judgeCondition({ ...calm, freeGb: 38, diskTrend: trend(0, null) }).level).toBe('nominal')
+  // Under 20 GB is an alert at any pace.
+  expect(judgeCondition({ ...calm, freeGb: 14, diskTrend: trend(0, null) }).level).toBe('alert')
+})
+
+test('a rate limit warns when its pace runs it out before it resets, and alerts when used up', () => {
+  const now = Date.parse('2026-11-29T14:20:00Z')
+  const resetsAt = '2026-11-29T15:00:00Z'
+  const limits = (percentUsed: number, at: string | null = resetsAt) => ({ ...NO_USAGE, rateLimits: [{ kind: 'five_hour', percentUsed, resetsAt: at }] })
+  const at = { ...calm, now, offsetMinutes: 0 }
+
+  // The window began at 10:00, so 260 minutes are gone. 74% in 260 minutes reaches 100% after 351, past the reset.
+  expect(judgeCondition({ ...at, usage: limits(74) }).level).toBe('nominal')
+  // 95% used in 260 minutes reaches 100% at about 273.7 minutes: 14:33, before the 15:00 reset.
+  expect(judgeCondition({ ...at, usage: limits(95) })).toEqual({
+    level: 'caution',
+    reason: 'The 5h limit is at 95% and runs out about 14:33, before it resets at 15:00.',
+    brief: '5H LIMIT OUT ~14:33',
+  })
+  // Under half used, a pace says too little.
+  expect(judgeCondition({ ...at, now: Date.parse('2026-11-29T10:30:00Z'), usage: limits(45) }).level).toBe('nominal')
+  expect(judgeCondition({ ...at, usage: limits(100) })).toEqual({ level: 'alert', reason: 'The 5h limit is used up until 15:00.', brief: '5H LIMIT HIT' })
+  // With no reset time, 80% or more is a caution, as before.
+  expect(judgeCondition({ ...at, usage: limits(80, null) }).reason).toBe('The 5h limit is at 80%.')
+  expect(judgeCondition({ ...at, usage: limits(79.9, null) }).level).toBe('nominal')
+})
+
+test('critical memory is an alert, a nearly full context a caution; memory under warn is left to the row', () => {
+  expect(judgeCondition({ ...calm, memoryPressure: 'critical' })).toEqual({ level: 'alert', reason: 'Memory pressure is critical.', brief: 'MEMORY PRESSURE CRITICAL' })
+  expect(judgeCondition({ ...calm, memoryPressure: 'warn' }).level).toBe('nominal')
+  expect(judgeCondition({ ...calm, memoryPressure: 'normal' }).level).toBe('nominal')
+  expect(judgeCondition({ ...calm, usage: { ...NO_USAGE, contextPercent: 82 } }).brief).toBe('CONTEXT NEAR COMPACTION')
+  expect(judgeCondition({ ...calm, usage: { ...NO_USAGE, contextPercent: 69 } }).level).toBe('nominal')
 })
 
 test('the starship band names the condition first, and the failure where the checks are', () => {

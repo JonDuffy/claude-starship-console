@@ -1,6 +1,7 @@
 import type { ThemeSetArgs } from 'claude-code'
 
 import { makeColors } from './make-colors.js'
+import type { Palette } from './palettes'
 
 // Catppuccin: Latte in light mode, Mocha in dark mode. Colours from the
 // open Catppuccin palette (MIT).
@@ -36,43 +37,20 @@ const catppuccinColors = makeColors({
   },
 })
 
-// Starship console: an original sci-fi panel look. Pastel blocks on black by
-// night, on warm console cream by day.
-const starshipColors = makeColors({
-  label: 'Starship console',
-  roles: { accent: '#ff9966', danger: '#e05555', success: '#77bb77', warning: '#ffcc66', pro: '#9999ff' },
-  light: {
-    gray: {
-      anchors: {
-        'surface-0': '#e8e2d6',
-        'surface-1': '#efeae0',
-        'surface-2': '#f6f2ea',
-        'surface-3': '#f6f2ea',
-        'text-primary': '#2a2440',
-        'text-secondary': '#4a4060',
-        'text-muted': '#5f5575',
-      },
-    },
-  },
-  dark: {
-    gray: {
-      anchors: {
-        'surface-0': '#000000',
-        'surface-1': '#0d0a12',
-        'surface-2': '#16111d',
-        'surface-3': '#1d1726',
-        'text-primary': '#ffcc99',
-        'text-secondary': '#eebbdd',
-        'text-muted': '#cc99cc',
-      },
-    },
-  },
-})
+// Starship console: an original sci-fi panel look. Pastel shapes on black by
+// night, on warm console cream by day, in the account's palette.
+function starshipColors(palette: Palette) {
+  const { app } = palette
 
-export const colorProblems = {
-  catppuccin: catppuccinColors.problems,
-  starship: starshipColors.problems,
+  return makeColors({
+    label: `Starship console, ${palette.label}`,
+    roles: { accent: app.accent, danger: '#e05555', success: '#77bb77', warning: '#ffcc66', pro: app.pro },
+    light: { gray: { anchors: app.light.anchors } },
+    dark: { roles: { accent: app.dark.accent, pro: app.dark.pro }, gray: { anchors: app.dark.anchors } },
+  })
 }
+
+export const catppuccinProblems = catppuccinColors.problems
 
 // A terminal prompt sign drawn in the top-left corner of your message box.
 const promptChevronBox = {
@@ -113,6 +91,8 @@ const consoleButton = {
 } as const
 
 export const starshipSceneName = 'starship-frame'
+// The 0.1.1 console column, kept as its own look.
+export const originalSceneName = 'starship-original'
 
 // Short console tones. The desktop app plays them once you press the speaker
 // button in the session's title bar.
@@ -145,27 +125,29 @@ const bridgeHum = {
   ],
 } as const
 
-const starshipLook = {
-  colors: starshipColors.theme,
-  // A light, thin frost so the console frame shows through the chat panels.
-  backdrop: { scene: starshipSceneName, glass: { blur: 2, opacity: 0.35 } },
-  style: {
-    Text: { fontFamily: ['sans'], letterSpacing: 0.5 },
-    Heading: { fontFamily: ['sans'], color: 'text-accent', fontWeight: 'bold', letterSpacing: 2 },
-    UserMessage: [
-      { ...consoleButton, backgroundColor: 'fill-accent' },
-      { ...consoleButton, backgroundColor: 'fill-pro' },
-    ],
-    ToolUse: { color: 'surface-0', backgroundColor: 'fill-pro', radius: 14, paddingX: 12 },
-  },
-} satisfies ThemeSetArgs
+/** The starship look in an account's palette: in full, with the cues alone, and silent. */
+export function starshipLooks(palette: Palette, scene = starshipSceneName): { versions: ThemeSetArgs[]; problems: string[] } {
+  const colors = starshipColors(palette)
+  const look = {
+    colors: colors.theme,
+    // A light, thin frost so the console frame shows through the chat panels.
+    backdrop: { scene, glass: { blur: 2, opacity: 0.35 } },
+    style: {
+      Text: { fontFamily: ['sans'], letterSpacing: 0.5 },
+      Heading: { fontFamily: ['sans'], color: 'text-accent', fontWeight: 'bold', letterSpacing: 2 },
+      UserMessage: [
+        { ...consoleButton, backgroundColor: 'fill-accent' },
+        { ...consoleButton, backgroundColor: 'fill-pro' },
+      ],
+      ToolUse: { color: 'surface-0', backgroundColor: 'fill-pro', radius: 14, paddingX: 12 },
+    },
+  } satisfies ThemeSetArgs
 
-export const starship: ThemeSetArgs = {
-  ...starshipLook,
-  sound: { ambience: bridgeHum, cues: { ...consoleCues, click: consoleKey } },
+  // The app refuses a whole look for one sound out of its range, and nothing
+  // but the app can check a sound. So the look has two quieter versions: with
+  // the cues the app has already taken, and silent.
+  return {
+    versions: [{ ...look, sound: { ambience: bridgeHum, cues: { ...consoleCues, click: consoleKey } } }, { ...look, sound: { cues: consoleCues } }, look],
+    problems: colors.problems,
+  }
 }
-// The app refuses a whole look for one sound out of its range, and nothing
-// but the app can check a sound. So the look has two quieter versions: with
-// the cues the app has already taken, and silent.
-export const starshipWithCuesAlone: ThemeSetArgs = { ...starshipLook, sound: { cues: consoleCues } }
-export const starshipSilent: ThemeSetArgs = starshipLook

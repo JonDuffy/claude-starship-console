@@ -1,7 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, ThemeSetArgs, Timer } from 'claude-code'
 
-import { catppuccin, colorProblems, starship, starshipSceneName, starshipSilent, starshipWithCuesAlone } from './looks'
+import { catppuccin, catppuccinProblems, originalSceneName, starshipLooks, starshipSceneName } from './looks'
+import { describeConsole as describeOriginal, readDeckFeed as readOriginalFeed, starshipScene as originalScene } from './original-scene'
+import { DEFAULT_PALETTE, PALETTES, paletteFor } from './palettes'
+import type { Palette } from './palettes'
 import { countActiveSubagents, NO_READOUTS, scanGithub, scanMac } from './readouts'
 import type { GithubScan } from './readouts'
 import { describeConsole, readDeckCondition, readDeckFeed, starshipScene, TRACE_LENGTH } from './starship-scene'
@@ -10,13 +13,15 @@ import { describeConsole, readDeckCondition, readDeckFeed, starshipScene, TRACE_
 // reload. Change the tag when a readout's fields change: it declines what an
 // earlier version stored.
 const readouts = atom({ plugin: 'terminal-looks', key: 'readouts' } as const, NO_READOUTS, {
-  shape: 'readouts-2',
+  shape: 'readouts-3',
 })
 const isWorking = atom({ plugin: 'terminal-looks', key: 'isWorking' } as const, false)
 const activeSubagents = atom({ plugin: 'terminal-looks', key: 'activeSubagents' } as const, 0)
 const sweptAt = atom({ plugin: 'terminal-looks', key: 'sweptAt' } as const, 0)
 // The look that is on, kept where another mod can read it.
 const look = atom({ plugin: 'terminal-looks', key: 'look' } as const, null)
+// Memory pressure, kept plain where command-deck reads it for the condition.
+const memoryPressure = atom({ plugin: 'terminal-looks', key: 'memoryPressure' } as const, null)
 
 async function noteLook($: EngineInterface, name: string): Promise<void> {
   if ((await read($, look)) !== name) {
@@ -40,23 +45,28 @@ async function readDeckSummary($: EngineInterface): Promise<unknown> {
   return held.value
 }
 
+// This account's palette, told by the session's config folder at its start.
+let palette: Palette = DEFAULT_PALETTE
+
 // Each look, then what to set in its place when the app refuses it for its
 // sound: the cues it took before, then no sound at all.
-const LOOKS: Record<string, readonly ThemeSetArgs[]> = {
-  catppuccin: [catppuccin],
-  starship: [starship, starshipWithCuesAlone, starshipSilent],
+const LOOKS: Record<string, () => { versions: readonly ThemeSetArgs[]; problems: string[] }> = {
+  catppuccin: () => ({ versions: [catppuccin], problems: catppuccinProblems }),
+  starship: () => starshipLooks(palette),
+  // The 0.1.1 console, in its own orange whatever the account.
+  'starship-original': () => starshipLooks(PALETTES.classic, originalSceneName),
 }
+const isStarship = (name: string) => name === 'starship' || name === 'starship-original'
 const DEFAULT_LOOK = 'catppuccin'
 
 async function applyLook($: EngineInterface, name: string): Promise<string> {
-  const versions = LOOKS[name]
+  const look = LOOKS[name]?.()
 
-  if (versions === undefined) {
+  if (look === undefined) {
     return `No look called "${name}". Try: ${Object.keys(LOOKS).join(', ')}, or off.`
   }
-  const unpainted = colorProblems[name as keyof typeof colorProblems].find(line =>
-    line.startsWith("Desktop won't paint"),
-  )
+  const { versions } = look
+  const unpainted = look.problems.find(line => line.startsWith("Desktop won't paint"))
 
   if (unpainted !== undefined) {
     $.ui.toast(unpainted)
@@ -78,7 +88,9 @@ async function applyLook($: EngineInterface, name: string): Promise<string> {
   }
   await noteLook($, name)
 
-  return set.isDrawn ? `Look set: ${name}.` : `Look set: ${name}, but nothing draws here: ${set.reason}`
+  const shown = name === 'starship' ? `${name} (${palette.label} palette, for this account)` : name
+
+  return set.isDrawn ? `Look set: ${shown}.` : `Look set: ${shown}, but nothing draws here: ${set.reason}`
 }
 
 // The console's readouts are read on timers while the starship look is on:
@@ -111,6 +123,9 @@ async function scanMacNow($: EngineInterface): Promise<void> {
       cpuTrace: mac.cpuPercent === null ? last.cpuTrace : [...last.cpuTrace, mac.cpuPercent].slice(-TRACE_LENGTH),
     }))
     await setActiveSubagents($, active)
+    if ((await read($, memoryPressure)) !== mac.memoryPressure) {
+      await update($, memoryPressure, () => mac.memoryPressure)
+    }
   } catch (error) {
     $.ui.log(`Console scan of the Mac failed: ${String(error)}`, { to: 'debug' })
   }
@@ -118,7 +133,7 @@ async function scanMacNow($: EngineInterface): Promise<void> {
 
 // GitHub's answer is shared through the plugin's store, so every session on
 // the starship look reuses one answer instead of each asking GitHub itself.
-const GITHUB_CACHE_KEY = 'githubCache'
+const GITHUB_CACHE_KEY = 'githubCache-2'
 type GithubCache = { atMs: number; scan: GithubScan }
 let isGithubScanRunning = false
 
@@ -181,10 +196,11 @@ function startScans($: EngineInterface): void {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    palette = paletteFor(await $.env.get('CLAUDE_CONFIG_DIR'))
     await $.command.register({
       name: 'look',
-      description: 'Switch the desktop look: catppuccin, starship, or off',
-      argumentHint: 'catppuccin | starship | off',
+      description: 'Switch the desktop look: catppuccin, starship, starship-original, or off',
+      argumentHint: 'catppuccin | starship | starship-original | off',
     })
     const saved = await $.store.get('look')
     const name = typeof saved === 'string' ? saved : DEFAULT_LOOK
@@ -194,7 +210,7 @@ export const register: Register = on => {
     } else {
       await noteLook($, 'off')
     }
-    if (name === 'starship') {
+    if (isStarship(name)) {
       startScans($)
     }
 
@@ -221,7 +237,7 @@ export const register: Register = on => {
 
     if (LOOKS[name] !== undefined) {
       await $.store.set('look', name)
-      if (name === 'starship') {
+      if (isStarship(name)) {
         startScans($)
       } else {
         stopScans()
@@ -257,7 +273,7 @@ export const register: Register = on => {
   on('ui.pointer', async ($, e, next) => {
     const now = await $.clock.now()
 
-    if (e.scene === starshipSceneName && now - (await read($, sweptAt)) >= RESCAN_MS) {
+    if ((e.scene === starshipSceneName || e.scene === originalSceneName) && now - (await read($, sweptAt)) >= RESCAN_MS) {
       await update($, sweptAt, () => now)
       void scanMacNow($)
       if (now - githubScannedAt >= GITHUB_RESCAN_MS) {
@@ -269,7 +285,9 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Backdrop' }, async ($, e, next) => {
-    if ((e.surface !== 'desktop' && e.surface !== 'mobile') || e.props.scene !== starshipSceneName) {
+    const scene = e.props.scene
+
+    if ((e.surface !== 'desktop' && e.surface !== 'mobile') || (scene !== starshipSceneName && scene !== originalSceneName)) {
       return next(e)
     }
     const { Svg } = $.ui.resolve(e)
@@ -281,6 +299,13 @@ export const register: Register = on => {
       deckCondition: readDeckCondition(await readDeck($)),
       deckFeed: readDeckFeed(await readDeckSummary($)),
       now: await $.clock.now(),
+      palette: palette.scene,
+    }
+
+    if (scene === originalSceneName) {
+      const original = { ...view, deckFeed: readOriginalFeed(await readDeckSummary($)) }
+
+      return <Svg source={originalScene(original)} alt={describeOriginal(original)} isInteractive />
     }
 
     return <Svg source={starshipScene(view)} alt={describeConsole(view)} isInteractive />

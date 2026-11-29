@@ -1,7 +1,8 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On, ThemeSetArgs } from 'claude-code'
 
-import { countLines, parseCpuPercent, parseDisk, parsePullRequestCount } from '../hooks/readouts'
+import { countLines, NO_READOUTS, parseClaudeMemoryGb, parseCpuPercent, parseDisk, parseGithubAnswer, parseMemoryPressure } from '../hooks/readouts'
+import { paletteFor } from '../hooks/palettes'
 import { consoleCondition, describeConsole, headCondition, readDeckCondition, starshipScene } from '../hooks/starship-scene'
 
 import type { ConsoleReadouts } from '../types'
@@ -20,6 +21,20 @@ const DF = `Filesystem   1024-blocks      Used Available Capacity  Mounted on
 /dev/disk3s1   482797652 354122052  73845668    83%    /System/Volumes/Data
 `
 
+// One answer to the GitHub query: two asking for review (the older from 14:00), three of your own, one approved.
+const GITHUB_ANSWER = JSON.stringify({
+  data: {
+    mine: { issueCount: 3, nodes: [{ reviewDecision: 'APPROVED' }, { reviewDecision: 'REVIEW_REQUIRED' }, { reviewDecision: null }] },
+    review: {
+      issueCount: 2,
+      nodes: [
+        { timelineItems: { nodes: [{ createdAt: '2027-01-15T08:00:00Z' }] } },
+        { timelineItems: { nodes: [{ createdAt: '2027-01-15T07:00:00Z' }] } },
+      ],
+    },
+  },
+})
+
 const ran = (stdout: string, exitCode = 0) => ({
   exitCode,
   stdout,
@@ -33,6 +48,10 @@ type Mac = {
   df: string
   cpuShares: string
   claudePids: string
+  memoryPs: string
+  pressure: string
+  /** The session's CLAUDE_CONFIG_DIR; undefined when unset. */
+  configDir: string | undefined
   isGhSignedIn: boolean
   runs: string[][]
   /** Each look the engine let through to the app. */
@@ -44,12 +63,16 @@ function mac(on: On, look: string, stored: Record<string, unknown> = {}): Mac {
     df: DF,
     cpuShares: ' 250.0\n 150.0\n   0.0\n',
     claudePids: '11\n12\n13\n',
+    memoryPs: ' 1048576 /usr/local/bin/claude\n 2097152 claude\n  500000 /Applications/Safari\n',
+    pressure: '1\n',
+    configDir: '/Users/someone/.claude-other',
     isGhSignedIn: true,
     runs: [],
     looks: [],
   }
 
   mock.store(on, { look, ...stored })
+  on('env.get', () => ({ value: host.configDir }))
   on('command.register', () => ({ value: { command: 'look' } }))
   on('theme.set', (_, e) => {
     host.looks.push(e)
@@ -63,14 +86,16 @@ function mac(on: On, look: string, stored: Record<string, unknown> = {}): Mac {
     host.runs.push([...e.argv])
 
     if (command === '/bin/df') return { value: ran(host.df, host.df === '' ? 1 : 0) }
+    if (command === '/bin/ps' && args.includes('rss=,comm=')) return { value: ran(host.memoryPs, host.memoryPs === '' ? 1 : 0) }
     if (command === '/bin/ps') return { value: ran(host.cpuShares) }
-    if (command === '/usr/sbin/sysctl') return { value: ran('10\n') }
+    if (command === '/usr/sbin/sysctl' && args.includes('hw.ncpu')) return { value: ran('10\n') }
+    if (command === '/usr/sbin/sysctl' && args.includes('hw.memsize')) return { value: ran('34359738368\n') }
+    if (command === '/usr/sbin/sysctl') return { value: ran(host.pressure) }
     if (command === '/usr/bin/pgrep') return { value: ran(host.claudePids, host.claudePids === '' ? 1 : 0) }
     if (command === '/bin/date') return { value: ran('14:32\n') }
     if (command === 'gh' && args[0] === '--version') return { value: ran('gh version 2.69.0\n') }
     if (command === 'gh' && !host.isGhSignedIn) return { value: ran('', 4) }
-    if (command === 'gh' && args.includes('--review-requested=@me')) return { value: ran('[{"number":62},{"number":28}]') }
-    if (command === 'gh' && args.includes('--author=@me')) return { value: ran('[{"number":1},{"number":2},{"number":3}]') }
+    if (command === 'gh' && args[0] === 'api' && args[1] === 'graphql') return { value: ran(GITHUB_ANSWER) }
 
     return { value: ran('', 127) }
   })
@@ -90,13 +115,23 @@ test('each readout is read from its command', () => {
   expect(parseCpuPercent(' 900,5\n 900,5\n', 10)).toBe(100)
   expect(parseCpuPercent('', 10)).toBe(null)
   expect(countLines('11\n12\n\n')).toBe(2)
-  expect(parsePullRequestCount('[{"number":62},{"number":28}]')).toBe(2)
-  expect(parsePullRequestCount('[]')).toBe(0)
-  expect(parsePullRequestCount('gh: not signed in')).toBe(null)
+  // Only processes named exactly claude count: 3 GiB here, in decimal gigabytes.
+  expect(parseClaudeMemoryGb(' 1048576 /usr/local/bin/claude\n 2097152 claude\n 500 /bin/claudette\n')?.toFixed(2)).toBe('3.22')
+  expect(parseClaudeMemoryGb('')).toBe(null)
+  expect([parseMemoryPressure('1\n'), parseMemoryPressure('2'), parseMemoryPressure('4'), parseMemoryPressure('7')]).toEqual(['normal', 'warn', 'critical', null])
+  expect(parseGithubAnswer(GITHUB_ANSWER)).toEqual({
+    reviewRequests: 2,
+    oldestReviewRequestAt: Date.parse('2027-01-15T07:00:00Z'),
+    openPullRequests: 3,
+    approvedPullRequests: 1,
+    changesRequestedPullRequests: 0,
+  })
+  expect(parseGithubAnswer('gh: not signed in').openPullRequests).toBe(null)
 })
 
 test('the condition follows the disk, and claims nothing with the disk unread', () => {
   const readouts: ConsoleReadouts = {
+    ...NO_READOUTS,
     diskFreeGb: 75.6,
     diskTotalGb: 494.4,
     cpuPercent: 40,
@@ -130,17 +165,17 @@ test('the starship column shows what the Mac and GitHub answered', async ($, on)
   const ui = await $.ui.mount(BACKDROP)
   const source = String((await ui.find({ type: 'Svg' }))?.props.source)
 
-  expect(source).toContain('>76 GB<')
-  expect(source).toContain('>OF 494<')
-  expect(source).toContain('>40%<')
-  expect(source).toContain('>10 CORES<')
-  expect(source).toContain('>CLAUDE PROCESSES<')
-  expect(source).toContain('>3<')
+  expect(source).toContain('>76<')
+  expect(source).toContain('>DISK FREE<')
+  expect(source).toContain('>CLAUDE RAM<')
+  expect(source).toContain('>3.2<')
+  expect(source).toContain('>OF 34 GB<')
+  expect(source).toContain('>PRS TO REVIEW<')
   expect(source).toContain('>2<')
-  // GitHub's answer carries its own time, apart from the Mac's scan.
-  expect(source).toContain('>TO REVIEW AT 14:32<')
+  expect(source).toContain('>MY OPEN PRS<')
+  expect(source).toContain('>1 READY TO MERGE<')
   expect(source).toContain('>NOMINAL<')
-  expect(source).toContain('>LAST SCAN 14:32<')
+  expect(source).toContain('>14:32<')
   await ui.unmount()
 })
 
@@ -153,26 +188,26 @@ test('the timers read the Mac every half minute and GitHub every three', async (
   await $.session.start(START)
   await clock.settle()
   expect(count('/bin/df')).toBe(1)
-  expect(count('gh', '--author=@me')).toBe(1)
+  expect(count('gh', 'graphql')).toBe(1)
 
   host.cpuShares = ' 950.0\n'
   host.df = DF.replace('73845668', '9000000')
   await clock.advance(30_000)
   expect(count('/bin/df')).toBe(2)
-  expect(count('gh', '--author=@me')).toBe(1)
+  expect(count('gh', 'graphql')).toBe(1)
 
   const ui = await $.ui.mount(BACKDROP)
   const source = String((await ui.find({ type: 'Svg' }))?.props.source)
 
   expect(source).toContain('>ALERT<')
   expect(source).toContain('>DISK 9.2 GB FREE<')
-  expect(source).toContain('>DISK LOW<')
-  expect(source).toContain('>95%<')
+  expect(source).toContain('>9.2<')
+  expect(source).toContain('<path class="bad alarm" d="M-173')
   await ui.unmount()
 
   await clock.advance(150_000)
   expect(count('/bin/df')).toBe(7)
-  expect(count('gh', '--author=@me')).toBe(2)
+  expect(count('gh', 'graphql')).toBe(2)
 })
 
 test('a readout that fails draws a dash, and the scene still draws', async ($, on) => {
@@ -180,7 +215,7 @@ test('a readout that fails draws a dash, and the scene still draws', async ($, o
   const host = mac(on, 'starship')
   host.isGhSignedIn = false
   host.df = ''
-  host.claudePids = ''
+  host.memoryPs = ''
 
   await $.session.start(START)
   await clock.settle()
@@ -190,10 +225,8 @@ test('a readout that fails draws a dash, and the scene still draws', async ($, o
   expect(source).toContain('>UNKNOWN<')
   expect(source).toContain('>DISK NOT READ<')
   expect(source).toContain('>-<')
-  expect(source).toContain('>NO DATA<')
-  // pgrep with no match is a count of none, not a failure.
-  expect(source).toContain('>ON THIS MAC<')
-  expect(source).toContain('>40%<')
+  expect(source).toContain('>NOT READ<')
+  expect(source).toContain('>CLAUDE RAM<')
   await ui.unmount()
 })
 
@@ -234,21 +267,16 @@ test('the console follows the turn and its subagents', async ($, on) => {
 
   await $.session.start(START)
   await clock.settle()
-  expect(await drawn()).toContain('>STANDBY<')
+  expect(await drawn()).not.toContain('class="frame chase"')
 
+  // While Claude works, the run below the column pulses.
   await $.turn.start({ text: 'go', turnId: 't1' })
   await $.turn.start({ text: 'look', turnId: 't2', agentId: 'a1' })
-  const working = await drawn()
-  expect(working).toContain('>WORKING<')
-  expect(working).toContain('chase k0')
-  expect(working).toContain('>1<')
+  expect(await drawn()).toContain('class="frame chase"')
 
   await $.turn.complete({ ...ended, turnId: 't2', agentId: 'a1' })
   await $.turn.complete({ ...ended, turnId: 't1' })
-  const resting = await drawn()
-  expect(resting).toContain('>STANDBY<')
-  expect(resting).not.toContain('chase k0')
-  expect(resting).toContain('>0<')
+  expect(await drawn()).not.toContain('class="frame chase"')
 })
 
 test('no command runs under the catppuccin look, or once the look is switched', async ($, on) => {
@@ -274,6 +302,7 @@ test('no command runs under the catppuccin look, or once the look is switched', 
 test('the scene stays inside what a backdrop may hold', () => {
   const scene = starshipScene({
     readouts: {
+      ...NO_READOUTS,
       diskFreeGb: 8.4,
       diskTotalGb: 494.4,
       cpuPercent: 100,
@@ -305,27 +334,28 @@ test('the scene stays inside what a backdrop may hold', () => {
 test('one GitHub answer is shared: a fresh one in the store is used, not asked again', async ($, on) => {
   const now = 1_800_000_000_000
   const clock = mock.clock(on, { now })
-  const shared = { reviewRequests: 7, openPullRequests: 4, githubCheckedAt: '14:29' }
-  const host = mac(on, 'starship', { githubCache: { atMs: now - 60_000, scan: shared } })
+  const shared = { reviewRequests: 7, oldestReviewRequestAt: null, openPullRequests: 4, approvedPullRequests: 0, changesRequestedPullRequests: 0, githubCheckedAt: '14:29', githubCheckedAtMs: now - 60_000 }
+  const host = mac(on, 'starship', { 'githubCache-2': { atMs: now - 60_000, scan: shared } })
 
   await $.session.start(START)
   await clock.settle()
-  expect(host.runs.filter(run => run[0] === 'gh' && run[1] === 'search').length).toBe(0)
+  expect(host.runs.filter(run => run[0] === 'gh' && run[1] === 'api').length).toBe(0)
 
   const ui = await $.ui.mount(BACKDROP)
   const source = String((await ui.find({ type: 'Svg' }))?.props.source)
 
-  expect(source).toContain('>TO REVIEW AT 14:29<')
   expect(source).toContain('>7<')
+  expect(source).toContain('>0 READY TO MERGE<')
   await ui.unmount()
 
   // Once the shared answer is older than a scan period, this session asks GitHub.
   await clock.advance(180_000)
-  expect(host.runs.filter(run => run[0] === 'gh' && run[1] === 'search').length).toBe(2)
+  expect(host.runs.filter(run => run[0] === 'gh' && run[1] === 'api').length).toBe(1)
 })
 
-test('the disk bar shows the free share, and an unread processor is said', () => {
+test('an unread processor is said, and no review asked reads as none', () => {
   const readouts: ConsoleReadouts = {
+    ...NO_READOUTS,
     diskFreeGb: 100,
     diskTotalGb: 500,
     cpuPercent: null,
@@ -339,15 +369,14 @@ test('the disk bar shows the free share, and an unread processor is said', () =>
   }
   const source = starshipScene({ readouts, isWorking: false, activeSubagents: 0, sweptAt: 0, now: 0 })
 
-  // 100 of 500 free: a fifth of the 170 point gauge.
-  expect(source).toContain('<rect class="ink" x="10" y="68" width="34.0" height="8"/>')
   expect(consoleCondition(readouts)).toEqual({ level: 'NOMINAL', reason: 'CPU NOT READ' })
-  expect(source).toContain('>TO REVIEW<')
+  expect(source).toContain('>NONE<')
 })
 
 // ---- The one condition, when command-deck is loaded beside this mod
 
 const CALM: ConsoleReadouts = {
+  ...NO_READOUTS,
   diskFreeGb: 34.2,
   diskTotalGb: 494.4,
   cpuPercent: 40,
@@ -368,7 +397,7 @@ test('command-deck\'s condition is read as data: a known level and plain capital
   // The words go into the backdrop's markup: anything that is not a capital, a digit or plain punctuation is taken out, and they are cut to the head's room.
   expect(readDeckCondition({ level: 'caution', brief: 'ci <b>failing</b> & "pr" 41 with a very long tail of words' })).toEqual({
     level: 'caution',
-    brief: 'CI BFAILING/B  PR 41 WIT',
+    brief: 'CI BFAILING/B  PR 41 WITH A VE',
   })
   for (const notOne of [undefined, null, 'alert', {}, { level: 'red', brief: 'X' }, { level: 'alert' }, { level: 'alert', brief: '<<<' }, { level: 'alert', brief: 7 }]) {
     expect(readDeckCondition(notOne), JSON.stringify(notOne)).toBe(null)
@@ -391,9 +420,9 @@ test('the console head shows command-deck\'s condition when there is one, and it
   const nominal = { ...view, deckCondition: { level: 'nominal', brief: 'NOTHING WAITS' } as const }
 
   expect(headCondition(nominal)).toEqual({ level: 'NOMINAL', reason: 'NOTHING WAITS' })
-  expect(starshipScene(nominal)).toContain('<path class="c1"')
-  // The disk's own block still shows its own low-disk tone: only the head follows the deck.
-  expect(starshipScene(nominal)).toContain('>DISK LOW<')
+  expect(starshipScene(nominal)).toContain('<path class="frame"')
+  // The disk's own row still shows its own low-disk caution: only the head follows the deck.
+  expect(starshipScene(nominal)).toContain('<path class="warn" d="M-173')
   expect(starshipScene({ ...view, deckCondition: { level: 'caution', brief: 'CI FAILING PR 41' } })).toContain('<path class="warn"')
 })
 
@@ -458,4 +487,51 @@ test('the look that is on is kept where another mod can read it', async ($, on) 
   await $.command.run({ ...COMMAND, command: 'look', args: 'off' })
   await $.command.run({ ...COMMAND, command: 'look', args: 'nonsense' })
   expect(looks).toEqual(['catppuccin', 'starship', 'off'])
+})
+
+test('each account gets its own palette, told by its config folder', () => {
+  expect(paletteFor(undefined).id).toBe('classic')
+  expect(paletteFor('/Users/someone/.claude').id).toBe('classic')
+  expect(paletteFor('/Users/someone/.claude-personal/').id).toBe('nebula')
+  expect(paletteFor('/Users/someone/.claude-work').id).toBe('lunar')
+})
+
+test('the look and the console follow the account: Violet nebula under ~/.claude-personal', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const host = mac(on, 'starship')
+  host.configDir = '/Users/someone/.claude-personal'
+  on('command.run', () => ({ text: '' }))
+
+  await $.session.start(START)
+  await clock.settle()
+  // The app's own colours are this palette's: its surfaces, by day here.
+  expect(JSON.stringify(host.looks[0]?.colors)).toContain('"label":"Starship console, Violet nebula"')
+  expect(JSON.stringify(host.looks[0]?.colors)).toContain('#e6e1ee')
+  const ui = await $.ui.mount(BACKDROP)
+  const source = String((await ui.find({ type: 'Svg' }))?.props.source)
+
+  expect(source).toContain('.frame { fill: #8f7fb8; }')
+  expect(source).toContain('.mac { fill: #b399ff; }')
+  // Alarm colours do not change with the account.
+  expect(source).toContain('.bad { fill: #ff5a64; }')
+  await ui.unmount()
+  expect((await $.command.run({ ...COMMAND, command: 'look', args: 'starship' })).text).toBe('Look set: starship (Violet nebula palette, for this account).')
+})
+
+test('the original 0.1.1 console stays as its own look', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const host = mac(on, 'starship-original')
+  host.configDir = '/Users/someone/.claude-personal'
+
+  await $.session.start(START)
+  await clock.settle()
+  // Its own scene, in the original orange whatever the account.
+  expect(host.looks[0]?.backdrop?.scene).toBe('starship-original')
+  expect(JSON.stringify(host.looks[0]?.colors)).toContain('"label":"Starship console, Classic console"')
+  const ui = await $.ui.mount({ ...BACKDROP, props: { ...BACKDROP.props, scene: 'starship-original' } })
+  const source = String((await ui.find({ type: 'Svg' }))?.props.source)
+
+  expect(source).toContain('>CLAUDE PROCESSES<')
+  expect(source).toContain('.c1 { fill: #ff9966; }')
+  await ui.unmount()
 })
