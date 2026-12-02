@@ -149,6 +149,16 @@ test('a command reaches AWS unless its subcommand works offline', () => {
   ])
   expect(awsTargets('terraform apply -auto-approve')).toEqual([{ program: 'terraform', profile: null, region: null }])
   expect(awsTargets('cdk --profile=x diff')[0]?.profile).toBe('x')
+  // `export NAME=value` earlier on the line holds for the steps after it; a NAME=value on the step itself wins.
+  expect(awsTargets('export AWS_PROFILE=pl-mgmt-admin; aws sts get-caller-identity && aws s3 ls')).toEqual([
+    { program: 'aws', profile: 'pl-mgmt-admin', region: null },
+    { program: 'aws', profile: 'pl-mgmt-admin', region: null },
+  ])
+  expect(awsTargets('export AWS_PROFILE=a AWS_REGION=eu-west-2 && AWS_PROFILE=b aws s3 ls')).toEqual([
+    { program: 'aws', profile: 'b', region: 'eu-west-2' },
+  ])
+  // A plain NAME=value with no program and no export is not passed to later programs.
+  expect(awsTargets('AWS_PROFILE=a; aws s3 ls')[0]?.profile).toBe(null)
   // A program named like something every object has is no table entry: it is read as any other program.
   for (const offline of ['cdk synth', 'npx cdk --profile x synth', 'aws configure list', 'aws --version', 'terraform fmt', 'terraform validate', 'sst version', 'aws', 'git status', 'echo aws s3 ls', 'constructor deploy', 'toString apply']) {
     expect(awsTargets(offline), offline).toEqual([])
