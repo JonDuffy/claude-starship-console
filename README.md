@@ -7,7 +7,7 @@ Two mods for the Claude desktop app:
   - **Starship console**: an original sci-fi panel inspired by LCARS. Pastel shapes on black (cream in light mode). The right-hand column is a panel of live readouts in three groups. It has soft console sounds.
     - **This Mac**: disk free, Claude's memory use and memory pressure.
     - **GitHub**: pull requests waiting for your review (and how long the oldest has waited), and your open pull requests (how many are ready to merge, or need changes).
-- **command-deck**: adds the **Claude** group to that column (sessions that need you and for how long, the 5-hour limit and its pace, this chat's context), plus this branch's checks, the disk's trend (days until full), and the size of Claude's worktrees. It also adds a status band above the prompt, a notification when a session waits on you, an end-of-turn footer, Bash row badges, and guards before big installs and AWS commands.
+- **command-deck**: adds the **Claude** group to that column (sessions that need you and for how long, the 5-hour limit and its pace, this chat's context), plus this branch's checks, the disk's trend (days until full), and the size of Claude's worktrees. It also adds a status band above the prompt, a notification when a session waits on you, an end-of-turn footer, Bash row badges, and a guard before big installs when the disk is low.
 
 terminal-looks works on its own. command-deck adds the extra rows and features.
 
@@ -75,8 +75,6 @@ claude plugin install command-deck --marketplace JonDuffy/claude-starship-consol
 | `/deck` | Short help for command-deck |
 | `/deck bundle` | Size of the newest build zip (and an OpenNext server function), against the last recorded size |
 | `/deck notify` | Sends a test notification, to check that call lights reach you |
-| `/deck aws list` | This repo's AWS account allow-list |
-| `/deck aws allow <12-digit id>` / `/deck aws remove <id>` | Edits that list (only when you type it yourself) |
 
 Click the bare backdrop to rescan the readouts at once.
 
@@ -93,7 +91,7 @@ Click the bare backdrop to rescan the readouts at once.
 - **Status band** above the prompt: the condition, this branch's PR and checks, context, rate limits and estimated cost. When a check fails, a **Fix it** button fills the prompt with the failing step and its log. It never sends the prompt for you.
 - **Call light.** A notification, labelled with the repo, when a session has waited on you for 20 seconds. Where notifications can't be sent, it shows a toast.
 - **Footer.** A line under an answer that says what's still running, shown only when something is.
-- **Guards.** They ask first before installs and builds when disk is under 20 GB free. They also ask before AWS commands, and deny AWS accounts outside the repo's allow-list once you've set one.
+- **Disk guard.** It asks first before installs and builds when disk is under 20 GB free.
 - **Extras:**
   - Bash rows show duration and exit status.
   - Right-click a selection for "Ask Codex to review this" or "Explain this".
@@ -102,11 +100,10 @@ Click the bare backdrop to rescan the readouts at once.
 ## Good to know
 
 - **The guards read only the command text.** They're a safety net, not a security boundary. A command hidden inside a script isn't seen.
-- **The AWS guard runs one read-only call.** It runs `aws sts get-caller-identity` to learn the account, but only when your own command already targets AWS.
 - **Costs are estimates** from the client, not your bill.
 - **Reduce motion.** With macOS Reduce motion on, the console holds still.
 - **Files it writes.** command-deck keeps heartbeat and cache files in `~/.claude/command-deck/`. Delete that folder whenever you like. The disk history and worktree sizes live in the plugin's own store.
-- **Network.** Neither mod sends anything off your Mac except through `gh` and the AWS check above.
+- **Network.** Neither mod sends anything off your Mac except through `gh`.
 
 ## Uninstall
 
