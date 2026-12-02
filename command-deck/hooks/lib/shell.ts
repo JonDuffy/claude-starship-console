@@ -63,12 +63,32 @@ function readInvocation(segment: string): Invocation | null {
   }
 }
 
-/** Each program a command line starts, in order: split at `&&`, `||`, `;`, `|`, `&` and line ends. */
+/**
+ * Each program a command line starts, in order: split at `&&`, `||`, `;`, `|`, `&` and line ends.
+ * `export NAME=value` holds for the steps after it, under any `NAME=value` a step sets for itself.
+ */
 export function readInvocations(command: string): Invocation[] {
+  const exported: Record<string, string> = {}
+
   return command
     .split(/&&|\|\||[;|&\n]/)
     .map(readInvocation)
     .filter(invocation => invocation !== null)
+    .map(invocation => {
+      const step = { env: { ...exported, ...invocation.env }, words: invocation.words }
+
+      if (invocation.words[0] === 'export') {
+        for (const word of invocation.words.slice(1)) {
+          const assignment = ASSIGNMENT.exec(word)
+
+          if (assignment !== null) {
+            exported[assignment[1] as string] = unquote(assignment[2] as string)
+          }
+        }
+      }
+
+      return step
+    })
 }
 
 /** The value of `--name value` or `--name=value` among a program's arguments. */
