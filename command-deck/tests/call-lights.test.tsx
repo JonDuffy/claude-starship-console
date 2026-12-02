@@ -1,42 +1,33 @@
-// Feature 1: the call light (one notification when the session waits on the
-// person, taken back when the wait clears) and the fleet board.
+// Feature 1: the session's waiting state (no notification is raised) and the fleet board.
 
 import { expect, test } from 'claude-code/testing'
 
-import { NEEDS_YOU_DELAY_MS } from '../hooks/features/call-lights'
 import { HEARTBEAT_MS, parseHeartbeat } from '../hooks/features/fleet'
 
-import { agent, COMMAND, DECK, NOW, SESSION, START, world } from './world'
+import { agent, DECK, NOW, SESSION, START, world } from './world'
 
 import type { DeckHeartbeat } from '../types'
 
 const BASH = { tool_name: 'Bash', tool_input: { command: 'pnpm install' } } as const
 const heartbeat = (w: ReturnType<typeof world>) => parseHeartbeat(w.files.get(`${DECK}/fleet/${SESSION}.json`)?.text ?? '')
 
-test('a permission prompt still open after 20 seconds raises one notification, labelled with the repository', async ($, on) => {
+test('a permission prompt marks the session as waiting, raises no notification, and clears when its call ends', async ($, on) => {
   const w = world(on)
 
   await $.session.start(START)
   await w.clock.settle()
   await $.classic.PermissionRequest(BASH)
   expect(heartbeat(w)?.state).toBe('needs-you')
-  await w.clock.advance(NEEDS_YOU_DELAY_MS - 1_000)
-  expect(w.notes).toEqual([])
-  await w.clock.advance(1_000)
-  expect(w.notes).toEqual([
-    { text: 'A permission prompt for Bash is open: pnpm install', title: 'home needs you', key: 'needs-you' },
-  ])
-  // It stays one notification however long the prompt stands.
   await w.clock.advance(120_000)
-  expect(w.notes.length).toBe(1)
+  expect(w.notes).toEqual([])
+  expect(w.toasts).toEqual([])
 
-  // When the call ends, the notification is taken back and the session is no longer waiting.
   await $.classic.PostToolUse({ ...BASH, tool_response: {}, tool_use_id: 'tu1', duration_ms: 900 })
-  expect(w.cancels).toEqual(['needs-you'])
+  expect(w.cancels).toEqual([])
   expect(heartbeat(w)?.state).toBe('idle')
 })
 
-test('a prompt that clears inside 20 seconds raises nothing and has nothing to take back', async ($, on) => {
+test('a prompt clears on its call ending, a new prompt, the turn ending or a stop', async ($, on) => {
   const w = world(on)
 
   await $.session.start(START)
@@ -67,28 +58,8 @@ test('a prompt raised in a subagent outlives the main turn, and clears with its 
   await $.turn.complete({ answer: 'ok', durationMs: 1, isAborted: false, reason: 'answer', turnId: 't1' })
   await $.prompt.submit({ text: 'and now?', wait: false, origin: { kind: 'composer' } })
   expect(heartbeat(w)?.state).toBe('needs-you')
-  await w.clock.advance(NEEDS_YOU_DELAY_MS)
-  expect(w.notes.length).toBe(1)
   await $.classic.PostToolBatch({ tool_calls: [{ ...BASH, tool_use_id: 'tu1' }], agent_id: 'a1' })
-  expect(w.cancels).toEqual(['needs-you'])
   expect(heartbeat(w)?.state).toBe('idle')
-})
-
-test('where no notification can be sent, the call light falls back to a toast, and /deck notify says so', async ($, on) => {
-  const w = world(on)
-
-  w.canNotify = false
-  await $.session.start(START)
-  await w.clock.settle()
-  await $.classic.PermissionRequest(BASH)
-  await w.clock.advance(NEEDS_YOU_DELAY_MS)
-  expect(w.toasts).toEqual(['home needs you: A permission prompt for Bash is open: pnpm install'])
-  await $.classic.PostToolUse({ ...BASH, tool_response: {}, tool_use_id: 'tu1' })
-  // Nothing was sent, so there is nothing to take back.
-  expect(w.cancels).toEqual([])
-  expect((await $.command.run({ ...COMMAND, command: 'deck', args: 'notify' })).text).toBe(
-    'No notification was sent: no-surface. Here the call light falls back to a toast inside the app.',
-  )
 })
 
 test('a question holds the session for the person until it is answered', async ($, on) => {
@@ -108,12 +79,11 @@ test('a question holds the session for the person until it is answered', async (
   // The call was started and not awaited: let it reach the dialog before time moves.
   await w.clock.settle()
   expect(heartbeat(w)?.state).toBe('needs-you')
-  await w.clock.advance(NEEDS_YOU_DELAY_MS)
-  expect(w.notes.map(note => note.text)).toEqual(['Claude asked: Deploy to staging first?'])
+  await w.clock.advance(60_000)
+  expect(w.notes).toEqual([])
   expect(heartbeat(w)?.waitingOn).toBe('Claude asked: Deploy to staging first?')
   answer()
   await asked
-  expect(w.cancels).toEqual(['needs-you'])
   expect(heartbeat(w)?.state).toBe('idle')
 })
 

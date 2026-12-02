@@ -5,17 +5,16 @@ import { expect, test } from 'claude-code/testing'
 
 import { bandSegments, bandWords, isBandQuiet } from '../hooks/features/band'
 import { judgeCondition } from '../hooks/features/condition'
-import { heavyStep } from '../hooks/features/disk-guard'
 import { createdPrUrl, exitOf, mentionsCi, spinnerWords } from '../hooks/features/extras'
 import { IGNORE_MS, parseHeartbeat, rankFleet, STALE_MS } from '../hooks/features/fleet'
-import { footerLine, isPersonPrompt } from '../hooks/features/footer'
+import { isPersonPrompt } from '../hooks/features/footer'
 import { checksLabel, fixPrompt, parseFailure, parsePrView, pollJitterMs, ringFor, summarizeChecks, tidyLog } from '../hooks/features/pr-strip'
 import { usageParts } from '../hooks/features/usage-gauge'
 import { clockTime, clockTimeFrom, formatDuration, formatGrowthKb, formatKb, parseUtcOffset } from '../hooks/lib/format'
 import { parseDuKb, parseFreeGb } from '../hooks/lib/host'
 import { readInvocations } from '../hooks/lib/shell'
 
-import type { DeckAgent, DeckHeartbeat, DeckPrReadout, DeckUsage } from '../types'
+import type { DeckHeartbeat, DeckPrReadout, DeckUsage } from '../types'
 
 const PR_VIEW =
   '{"number":37,"reviewDecision":"REVIEW_REQUIRED","state":"OPEN","statusCheckRollup":[{"__typename":"CheckRun","completedAt":"2026-11-24T14:24:50Z","conclusion":"SUCCESS","detailsUrl":"https://github.com/acme/home/actions/runs/1/job/2","name":"test-and-synth","startedAt":"2026-11-24T14:23:40Z","status":"COMPLETED","workflowName":"CI"},{"__typename":"CheckRun","completedAt":"2026-11-24T14:24:51Z","conclusion":"SKIPPED","detailsUrl":"","name":"deploy","startedAt":"2026-11-24T14:24:51Z","status":"COMPLETED","workflowName":"CI"},{"__typename":"StatusContext","context":"CodeRabbit","startedAt":"2026-11-24T14:23:23Z","state":"SUCCESS","targetUrl":""}],"url":"https://github.com/acme/home/pull/37"}'
@@ -124,20 +123,6 @@ test('a command line is read into the programs it starts', () => {
   expect(readInvocations('sudo -n env FOO=1 terraform apply')[0]).toEqual({ env: { FOO: '1' }, words: ['terraform', 'apply'] })
 })
 
-test('heavy steps are npm, pnpm, yarn and bun installs, next build, docker build and cdk synth', () => {
-  expect(heavyStep('npm install')).toBe('npm install')
-  expect(heavyStep('cd app && pnpm i --frozen-lockfile')).toBe('pnpm i')
-  expect(heavyStep('npm ci')).toBe('npm ci')
-  expect(heavyStep('npx next build')).toBe('next build')
-  expect(heavyStep('docker buildx build -t x .')).toBe('docker buildx build')
-  expect(heavyStep('pnpm cdk synth')).toBe('cdk synth')
-  expect(heavyStep('npm test')).toBe(null)
-  expect(heavyStep('pnpm run lint')).toBe(null)
-  expect(heavyStep('echo npm install')).toBe(null)
-  expect(heavyStep('docker ps')).toBe(null)
-  expect(heavyStep('constructor install')).toBe(null)
-})
-
 const beat = (more: Partial<DeckHeartbeat>): DeckHeartbeat => ({
   version: 1,
   sessionId: 's',
@@ -176,32 +161,6 @@ test('a heartbeat file that is not one is read as nothing', () => {
   expect(parseHeartbeat('{"version":2}')).toBe(null)
   expect(parseHeartbeat(JSON.stringify({ ...beat({}), state: 'napping' }))).toBe(null)
   expect(parseHeartbeat('not json')).toBe(null)
-})
-
-const row = (more: Partial<DeckAgent>): DeckAgent => ({
-  id: 'a',
-  description: 'Explore the auth flow',
-  status: 'running',
-  kind: 'local_agent',
-  costUsd: null,
-  ...more,
-})
-
-test('the footer counts what still runs and says nothing when nothing does', () => {
-  expect(footerLine([], [])).toBe(null)
-  expect(footerLine([row({ status: 'completed' })], null)).toBe(null)
-  expect(footerLine([row({}), row({ id: 'b', description: 'Run the tests', status: 'waiting' })], null)).toBe(
-    'Still running: 2 subagents (Explore the auth flow, Run the tests).',
-  )
-  // A subagent the engine also lists as a background task is counted once.
-  expect(
-    footerLine([row({})], [
-      { type: 'subagent', description: 'Explore the auth flow' },
-      { type: 'shell', description: 'pnpm dev' },
-      { type: 'shell', description: 'tail -f log' },
-      { type: 'monitor', description: 'CI' },
-    ]),
-  ).toBe('Still running: 1 subagent (Explore the auth flow), 2 background shells, 1 background monitor.')
 })
 
 test('only a typed prompt counts as the person\'s: not a command, a notification or a plugin', () => {

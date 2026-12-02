@@ -1,6 +1,6 @@
 {
   "name": "command-deck",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Feeds the Starship console: sessions that need you, branch checks, context and usage. Plus a status band, call lights and guards.",
   "keywords": [
     "status",

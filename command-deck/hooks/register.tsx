@@ -10,7 +10,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 import { shortReason } from './lib/format'
 import { homeFolder, quietly, readFreeGb, readUtcOffset } from './lib/host'
 import { mergeToolBadge, readAgents, readFleetBoard, readToolBadge, writeFreeGb, writeStatus, writeUtcOffsetMinutes } from './state'
-import { endWord, refreshAgents } from './features/agents'
+import { refreshAgents } from './features/agents'
 import { drawBand } from './features/band'
 import {
   beginPermissionWait,
@@ -25,7 +25,6 @@ import { syncCondition } from './features/condition'
 import { runDeck } from './features/deck-command'
 import { recordDiskSample } from './features/disk-trend'
 import { measureWorktrees } from './features/worktrees'
-import { heavyStep, judgeDisk } from './features/disk-guard'
 import {
   ciContext,
   codexPrompt,
@@ -36,11 +35,10 @@ import {
   spinnerWords,
 } from './features/extras'
 import { HEARTBEAT_MS, isActiveAgent, readFleet, writeHeartbeat } from './features/fleet'
-import { currentFooter, isPersonPrompt, noteStop, noteTurnStart } from './features/footer'
+import { isPersonPrompt } from './features/footer'
 import { keptLogContext, LOG_ATTACHED, pollJitterMs, PR_POLL_MS, refreshPr } from './features/pr-strip'
 import { recordUsage } from './features/usage-gauge'
 
-import type { DeckAgent } from '../types'
 
 /** How often the agent list is read again while a subagent runs. */
 const AGENT_TICK_MS = 15_000
@@ -55,8 +53,6 @@ function commandOf(input: unknown): string {
 
   return typeof command === 'string' ? command : ''
 }
-
-const isGuarded = (command: string) => heavyStep(command) !== null
 
 async function tickAgents($: EngineInterface): Promise<void> {
   if (runningTurns.size > 0 || (await readAgents($)).some(agent => isActiveAgent(agent.status))) {
@@ -122,8 +118,8 @@ export const register: Register = on => {
     await quietly($, 'registering /deck', () =>
       $.command.register({
         name: 'deck',
-        description: 'command-deck: bundle size, test the call light',
-        argumentHint: 'bundle | notify',
+        description: 'command-deck: bundle size',
+        argumentHint: 'bundle',
       }),
     )
     await quietly($, 'closing the old panes', () => Promise.all(OLD_PANES.map(id => $.ui.close({ id }))))
@@ -143,12 +139,11 @@ export const register: Register = on => {
 
   on('command.run', { command: 'deck' }, async ($, e) => ({ text: await runDeck($, e.args) }))
 
-  // ---- Turns: working or idle, the footer, subagent toasts
+  // ---- Turns: working or idle
 
   on('turn.start', async ($, e, next) => {
     await quietly($, 'a turn start', async () => {
       if (e.agentId === undefined) {
-        noteTurnStart()
         await publishStatus($, { isMainWorking: true })
       } else {
         runningTurns.add(e.agentId)
@@ -161,32 +156,21 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    let rows: DeckAgent[] = []
-
     await quietly($, 'a turn end', async () => {
       if (e.agentId !== undefined) {
         runningTurns.delete(e.agentId)
       }
-      rows = await refreshAgents($)
+      await refreshAgents($)
       if (e.agentId === undefined) {
         await endPermissionWaits($)
         await publishStatus($, { isMainWorking: false })
       } else {
-        const agent = rows.find(row => row.id === e.agentId)
-        const note = `Subagent ${endWord(e.reason)}: ${agent?.description ?? e.agentId}`
-
         await endPermissionWaits($, e.agentId)
         await publishStatus($)
-        // A teammate ends a turn each time it goes idle: too often for a toast.
-        if (agent?.kind !== 'in_process_teammate') {
-          $.ui.toast(note)
-        }
       }
     })
-    const ended = await next(e)
-    const footer = e.agentId === undefined && e.reason === 'answer' ? currentFooter(rows) : null
 
-    return footer === null ? ended : { ...ended, text: footer }
+    return next(e)
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -279,37 +263,7 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('classic.Stop', async ($, e, next) => {
-    if (e.agent_id === undefined) {
-      noteStop(e.background_tasks)
-    }
 
-    return next(e)
-  }).catch(($, e, next) => next(e))
-
-  // ---- Guards: asked or denied before a Bash command runs
-
-  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
-    const command = commandOf(e.input)
-
-    if (!isGuarded(command)) {
-      return next(e)
-    }
-    const verdict = await judgeDisk($, command)
-
-    if (verdict.kind === 'deny') {
-      return { decision: 'deny', reason: verdict.reason }
-    }
-    const beneath = await next(e)
-
-    // A guard only tightens: what is refused beneath stays refused.
-    return verdict.kind === 'pass' || beneath.decision === 'deny' ? beneath : { decision: 'ask', reason: verdict.reason }
-  }).catch(($, e, next) =>
-    // A guard that broke must not wave through what it was there to question.
-    isGuarded(commandOf(e.input))
-      ? { decision: 'ask', reason: `command-deck: a guard on this command failed (${next.error.message ?? next.error.kind}). Check it before it runs.` }
-      : next(e),
-  )
 
   // ---- Drawing: the band, Bash rows, the right-click menu, the spinner
 
