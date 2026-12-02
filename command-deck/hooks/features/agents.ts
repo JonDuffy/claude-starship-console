@@ -42,15 +42,3 @@ export async function refreshAgents($: EngineInterface): Promise<DeckAgent[]> {
 
   return rows
 }
-
-/** How an agent's turn ended, in a word. */
-export function endWord(reason: string): string {
-  if (reason === 'answer') {
-    return 'finished'
-  }
-  if (reason === 'aborted') {
-    return 'stopped'
-  }
-
-  return reason === 'refusal' ? 'refused' : 'failed'
-}

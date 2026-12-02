@@ -1,5 +1,5 @@
-// What still runs from the first build without a pane: the usage gauge,
-// subagent toasts and the end-of-turn footer.
+// What still runs from the first build without a pane: the usage gauge. Turns
+// end with no subagent toast and no footer.
 
 import { expect, test } from 'claude-code/testing'
 
@@ -43,55 +43,17 @@ test('the usage gauge follows what the engine measures, and labels cost an estim
   }
 })
 
-test('a subagent that finishes or fails is toasted and listed; the footer says what still runs', async ($, on) => {
+test('a subagent that ends raises no toast, and an answer is left as it is', async ($, on) => {
   const w = world(on)
 
   await $.session.start(START)
   await w.clock.settle()
-  await $.prompt.submit({ text: 'review the auth flow', wait: false, origin: { kind: 'composer' } })
   await $.turn.start({ text: 'review the auth flow', turnId: 't1' })
-  w.agents = [agent({ id: 'a1', description: 'Explore the auth flow' }), agent({ id: 'a2', description: 'Run the tests' })]
+  w.agents = [agent({ id: 'a1', description: 'Explore the auth flow' })]
   await $.turn.start({ text: 'explore', turnId: 't2', agentId: 'a1' })
-  await $.turn.start({ text: 'test', turnId: 't3', agentId: 'a2' })
-
-  // The main turn ends while both still run, and a background shell with them.
-  await $.classic.Stop({
-    stop_hook_active: false,
-    background_tasks: [
-      { id: 'a1', type: 'subagent', status: 'running', description: 'Explore the auth flow' },
-      { id: 'b1', type: 'shell', status: 'running', description: 'pnpm dev', command: 'pnpm dev' },
-    ],
-  })
-  const ended = await $.turn.complete({ ...ENDED, answer: 'Two agents are on it.', turnId: 't1' })
-
-  expect(ended.text).toBe('Still running: 2 subagents (Explore the auth flow, Run the tests), 1 background shell.')
-
-  await w.clock.advance(60_000)
-  w.agents = [agent({ id: 'a1', description: 'Explore the auth flow', status: 'completed' }), agent({ id: 'a2', description: 'Run the tests' })]
+  // The main turn ends while a subagent still runs: no footer is added.
+  expect((await $.turn.complete({ ...ENDED, answer: 'One agent is on it.', turnId: 't1' })).text).toBe('One agent is on it.')
+  w.agents = [agent({ id: 'a1', description: 'Explore the auth flow', status: 'completed' })]
   await $.turn.complete({ ...ENDED, answer: 'done', turnId: 't2', agentId: 'a1' })
-  w.agents = [agent({ id: 'a1', description: 'Explore the auth flow', status: 'completed' }), agent({ id: 'a2', description: 'Run the tests', status: 'failed' })]
-  await $.turn.complete({ ...ENDED, reason: 'error', answer: '', turnId: 't3', agentId: 'a2' })
-  await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_input: { command: 'pnpm test' }, tool_use_id: 'tu9', error: 'Exit code 1\n3 tests failed', agent_id: 'a2' })
-  // An interrupt is the person's own doing, not news.
-  await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_input: { command: 'sleep 99' }, tool_use_id: 'tu10', error: 'Interrupted', is_interrupt: true })
-  expect(w.toasts).toEqual(['Subagent finished: Explore the auth flow', 'Subagent failed: Run the tests'])
-
-})
-
-test('with nothing still running the answer is left as it is, and a subagent\'s answer is never given a footer', async ($, on) => {
-  const w = world(on)
-
-  await $.session.start(START)
-  await w.clock.settle()
-  await $.turn.start({ text: 'hi', turnId: 't1' })
-  expect((await $.turn.complete({ ...ENDED, answer: 'All done.', turnId: 't1' })).text).toBe('All done.')
-
-  // A Stop heard in an earlier turn says nothing about this one.
-  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'b1', type: 'shell', status: 'running', description: 'pnpm dev' }] })
-  await $.turn.start({ text: 'again', turnId: 't2' })
-  expect((await $.turn.complete({ ...ENDED, answer: 'Done again.', turnId: 't2' })).text).toBe('Done again.')
-
-  w.agents = [agent({ id: 'a1' }), agent({ id: 'a2' })]
-  await $.turn.start({ text: 'sub', turnId: 't3', agentId: 'a1' })
-  expect((await $.turn.complete({ ...ENDED, answer: 'sub answer', turnId: 't3', agentId: 'a1' })).text).toBe('sub answer')
+  expect(w.toasts).toEqual([])
 })

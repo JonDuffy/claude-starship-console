@@ -1,29 +1,24 @@
-// Feature 1a, call lights: when this session waits on the person, one native
-// notification labelled with the repository, taken back if the wait clears.
+// Feature 1a, call lights: tracks when this session waits on the person, for
+// the "needs you" count. It raises no notification.
 //
 // What is known exactly: a question or a plan approval, from the tool call
 // that holds it open. What is known only roughly: a permission prompt. The
 // engine says when one is raised, and when its tool call later ends, but not
 // when the person answered it. A prompt answered quickly whose command then
-// runs past the delay still raises the notification.
+// runs on still counts as waiting until its tool call ends.
 
-import type { EngineInterface, Timer } from 'claude-code'
+import type { EngineInterface } from 'claude-code'
 
 import { cut } from '../lib/format'
-import { currentPlace } from '../lib/host'
 import { readAgents, readStatus, writeStatus } from '../state'
 import { syncCondition } from './condition'
 import { isActiveAgent, writeHeartbeat } from './fleet'
 
 import type { DeckSessionState } from '../../types'
 
-/** How long a wait must stand before the notification is raised. */
-export const NEEDS_YOU_DELAY_MS = 20_000
-const NOTIFY_KEY = 'needs-you'
+type Wait = { label: string }
 
-type Wait = { label: string; timer: Timer | null; isNotified: boolean }
-
-// Held by the module: a hot reload forgets the waits, and their timers stop.
+// Held by the module: a hot reload forgets the waits.
 const waits = new Map<string, Wait>()
 
 export function stateOf(isMainWorking: boolean, activeSubagents: number, waitingOn: string | null): DeckSessionState {
@@ -69,75 +64,17 @@ async function publishNow($: EngineInterface, change: { isMainWorking?: boolean 
   await syncCondition($)
 }
 
-async function raise($: EngineInterface, key: string, wait: Wait): Promise<void> {
-  try {
-    const place = await currentPlace($)
-
-    if (waits.get(key) !== wait) {
-      return
-    }
-    const title = `${place.repoName} needs you`
-    const sent = await $.ui.notify(wait.label, { title, key: NOTIFY_KEY })
-
-    wait.isNotified = sent.isSent
-    if (!sent.isSent) {
-      // No native notification here: say it in the app at least.
-      $.ui.toast(`${title}: ${wait.label}`, { timeoutMs: 15_000 })
-      $.ui.log(`command-deck: the call light was not sent as a notification (${sent.reason})`, { to: 'debug' })
-    } else if (waits.get(key) !== wait) {
-      // It cleared while the notification was on its way out.
-      await takeBack($)
-    }
-  } catch {
-    // A notification that cannot be raised must not fail the hook that asked.
-  }
-}
-
-/** `/deck notify`: raises the call light's notification now, and says what the app answered. */
-export async function testCallLight($: EngineInterface): Promise<string> {
-  const place = await currentPlace($)
-  const sent = await $.ui.notify('This is a test of the command-deck call light.', {
-    title: `${place.repoName} needs you`,
-    key: `${NOTIFY_KEY}-test`,
-  })
-
-  return sent.isSent
-    ? `Notification handed to "${sent.channel}". If none appeared, the app or macOS did not show it.`
-    : `No notification was sent: ${sent.reason}. Here the call light falls back to a toast inside the app.`
-}
-
-async function takeBack($: EngineInterface): Promise<void> {
-  if ([...waits.values()].some(wait => wait.isNotified)) {
-    return
-  }
-  try {
-    await $.ui.cancelNotify(NOTIFY_KEY)
-  } catch {
-    // An engine without cancelNotify, or a host that holds nothing to cancel.
-  }
-}
-
 export async function beginWait($: EngineInterface, key: string, label: string): Promise<void> {
   if (waits.has(key)) {
     return
   }
-  const wait: Wait = { label, timer: null, isNotified: false }
-
-  waits.set(key, wait)
-  wait.timer = $.clock.after(NEEDS_YOU_DELAY_MS, () => void raise($, key, wait))
+  waits.set(key, { label })
   await publishStatus($)
 }
 
 export async function endWait($: EngineInterface, key: string): Promise<void> {
-  const wait = waits.get(key)
-
-  if (wait === undefined) {
+  if (!waits.delete(key)) {
     return
-  }
-  waits.delete(key)
-  wait.timer?.cancel()
-  if (wait.isNotified) {
-    await takeBack($)
   }
   await publishStatus($)
 }
