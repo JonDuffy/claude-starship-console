@@ -161,19 +161,11 @@ export type DeckAgent = {
   costUsd: number | null
 }
 
-export type DeckAwsBadge = {
-  profile: string | null
-  account: string | null
-  region: string | null
-  verdict: 'allowed' | 'ask' | 'denied'
-}
-
 /** What one Bash call's row shows beside the engine's own drawing. */
 export type DeckToolBadge = {
   durationMs?: number
   /** `exit 0`, `exit 2`, `failed` or `interrupted`. */
   exit?: string
-  aws?: DeckAwsBadge
 }
 
 declare module 'claude-code' {

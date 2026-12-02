@@ -8,9 +8,8 @@
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import { shortReason } from './lib/format'
-import { currentPlace, homeFolder, quietly, readFreeGb, readUtcOffset } from './lib/host'
+import { homeFolder, quietly, readFreeGb, readUtcOffset } from './lib/host'
 import { mergeToolBadge, readAgents, readFleetBoard, readToolBadge, writeFreeGb, writeStatus, writeUtcOffsetMinutes } from './state'
-import { awsTargets, judgeAws } from './features/aws-guard'
 import { endWord, refreshAgents } from './features/agents'
 import { drawBand } from './features/band'
 import {
@@ -27,7 +26,6 @@ import { runDeck } from './features/deck-command'
 import { recordDiskSample } from './features/disk-trend'
 import { measureWorktrees } from './features/worktrees'
 import { heavyStep, judgeDisk } from './features/disk-guard'
-import type { GuardVerdict } from './features/disk-guard'
 import {
   ciContext,
   codexPrompt,
@@ -58,7 +56,7 @@ function commandOf(input: unknown): string {
   return typeof command === 'string' ? command : ''
 }
 
-const isGuarded = (command: string) => awsTargets(command).length > 0 || heavyStep(command) !== null
+const isGuarded = (command: string) => heavyStep(command) !== null
 
 async function tickAgents($: EngineInterface): Promise<void> {
   if (runningTurns.size > 0 || (await readAgents($)).some(agent => isActiveAgent(agent.status))) {
@@ -119,24 +117,13 @@ async function firstReadings($: EngineInterface): Promise<void> {
 // The panes earlier versions opened. This version opens none, and closes any that a restored session still holds.
 const OLD_PANES = ['deck-fleet', 'deck-agents', 'deck-away', 'deck-disk', 'deck-worktrees', 'command-deck']
 
-function strictest(verdicts: readonly GuardVerdict[]): GuardVerdict {
-  const denied = verdicts.find(verdict => verdict.kind === 'deny')
-  const asked = verdicts.filter(verdict => verdict.kind === 'ask')
-
-  if (denied !== undefined) {
-    return denied
-  }
-
-  return asked.length === 0 ? { kind: 'pass' } : { kind: 'ask', reason: asked.map(verdict => verdict.reason).join(' Also: ') }
-}
-
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await quietly($, 'registering /deck', () =>
       $.command.register({
         name: 'deck',
-        description: 'command-deck: bundle size, AWS allow-list, test the call light',
-        argumentHint: 'bundle | notify | aws list | aws allow <id> | aws remove <id>',
+        description: 'command-deck: bundle size, test the call light',
+        argumentHint: 'bundle | notify',
       }),
     )
     await quietly($, 'closing the old panes', () => Promise.all(OLD_PANES.map(id => $.ui.close({ id }))))
@@ -154,7 +141,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'deck' }, async ($, e) => ({ text: await runDeck($, e.args, e.origin.kind) }))
+  on('command.run', { command: 'deck' }, async ($, e) => ({ text: await runDeck($, e.args) }))
 
   // ---- Turns: working or idle, the footer, subagent toasts
 
@@ -308,12 +295,7 @@ export const register: Register = on => {
     if (!isGuarded(command)) {
       return next(e)
     }
-    const aws = await judgeAws($, command, (await currentPlace($)).repoRoot)
-
-    if (aws.badge !== null && e.tool_use_id !== undefined) {
-      await mergeToolBadge($, e.tool_use_id, { aws: aws.badge })
-    }
-    const verdict = strictest([aws.verdict, await judgeDisk($, command)])
+    const verdict = await judgeDisk($, command)
 
     if (verdict.kind === 'deny') {
       return { decision: 'deny', reason: verdict.reason }

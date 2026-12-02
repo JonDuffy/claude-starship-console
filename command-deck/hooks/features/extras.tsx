@@ -6,7 +6,6 @@ import type { ElementTable, EngineInterface, RenderNode } from 'claude-code'
 
 import { basename, formatAgo, formatDuration, formatGrowthKb, formatKb, plural } from '../lib/format'
 import { findPlace, findTool, readFolderKb, run } from '../lib/host'
-import { awsBadgeText } from './aws-guard'
 import { tidyLog } from './pr-strip'
 
 import type { DeckToolBadge } from '../../types'
@@ -60,7 +59,7 @@ export function drawToolBadges(
   const text = badgeText(badge, row.isRunning)
   const prUrl = createdPrUrl(row.command, row.output)
 
-  if (text === null && prUrl === null && badge?.aws === undefined) {
+  if (text === null && prUrl === null) {
     return null
   }
 
@@ -69,11 +68,6 @@ export function drawToolBadges(
       {text !== null && (
         <Text dimColor={!row.isErrored} color={row.isErrored ? 'error' : undefined}>
           {text}
-        </Text>
-      )}
-      {badge?.aws !== undefined && (
-        <Text color={badge.aws.verdict === 'allowed' ? 'success' : badge.aws.verdict === 'denied' ? 'error' : 'warning'}>
-          {awsBadgeText(badge.aws)}
         </Text>
       )}
       {prUrl !== null && <Link href={prUrl} label={`Open PR #${prUrl.split('/').at(-1)}`} />}

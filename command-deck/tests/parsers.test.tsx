@@ -1,10 +1,8 @@
 // What each host command's output is read as. The samples are the commands'
-// real output on this Mac on 25 Nov 2026, shortened where long. The aws sts
-// sample is its documented shape: no call was made to AWS to get one.
+// real output on this Mac on 25 Nov 2026, shortened where long.
 
 import { expect, test } from 'claude-code/testing'
 
-import { awsTargets, parseIdentity } from '../hooks/features/aws-guard'
 import { bandSegments, bandWords, isBandQuiet } from '../hooks/features/band'
 import { judgeCondition } from '../hooks/features/condition'
 import { heavyStep } from '../hooks/features/disk-guard'
@@ -138,37 +136,6 @@ test('heavy steps are npm, pnpm, yarn and bun installs, next build, docker build
   expect(heavyStep('echo npm install')).toBe(null)
   expect(heavyStep('docker ps')).toBe(null)
   expect(heavyStep('constructor install')).toBe(null)
-})
-
-test('a command reaches AWS unless its subcommand works offline', () => {
-  expect(awsTargets('aws s3 ls --profile sandbox-admin --region eu-west-2')).toEqual([
-    { program: 'aws', profile: 'sandbox-admin', region: 'eu-west-2' },
-  ])
-  expect(awsTargets('AWS_PROFILE=dev-admin AWS_REGION=eu-west-1 pnpm cdk deploy')).toEqual([
-    { program: 'cdk', profile: 'dev-admin', region: 'eu-west-1' },
-  ])
-  expect(awsTargets('terraform apply -auto-approve')).toEqual([{ program: 'terraform', profile: null, region: null }])
-  expect(awsTargets('cdk --profile=x diff')[0]?.profile).toBe('x')
-  // `export NAME=value` earlier on the line holds for the steps after it; a NAME=value on the step itself wins.
-  expect(awsTargets('export AWS_PROFILE=pl-mgmt-admin; aws sts get-caller-identity && aws s3 ls')).toEqual([
-    { program: 'aws', profile: 'pl-mgmt-admin', region: null },
-    { program: 'aws', profile: 'pl-mgmt-admin', region: null },
-  ])
-  expect(awsTargets('export AWS_PROFILE=a AWS_REGION=eu-west-2 && AWS_PROFILE=b aws s3 ls')).toEqual([
-    { program: 'aws', profile: 'b', region: 'eu-west-2' },
-  ])
-  // A plain NAME=value with no program and no export is not passed to later programs.
-  expect(awsTargets('AWS_PROFILE=a; aws s3 ls')[0]?.profile).toBe(null)
-  // A program named like something every object has is no table entry: it is read as any other program.
-  for (const offline of ['cdk synth', 'npx cdk --profile x synth', 'aws configure list', 'aws --version', 'terraform fmt', 'terraform validate', 'sst version', 'aws', 'git status', 'echo aws s3 ls', 'constructor deploy', 'toString apply']) {
-    expect(awsTargets(offline), offline).toEqual([])
-  }
-})
-
-test('the sts answer gives a twelve-digit account or nothing', () => {
-  expect(parseIdentity('{"UserId":"AIDAEXAMPLE","Account":"123456789012","Arn":"arn:aws:iam::123456789012:user/x"}')).toBe('123456789012')
-  expect(parseIdentity('{"Account":"12345"}')).toBe(null)
-  expect(parseIdentity('Unable to locate credentials. You can configure credentials by running "aws configure".')).toBe(null)
 })
 
 const beat = (more: Partial<DeckHeartbeat>): DeckHeartbeat => ({
